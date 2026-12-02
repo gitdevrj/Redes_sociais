@@ -1,0 +1,401 @@
+// Social Hub — modelo de dados (Fase 1). Diagrama ER: docs/FASE0_SOCIAL_HUB.md §3.
+// Regra: toda tabela de negócio tem workspaceId e é acessada via helpers do @hub/db.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  owner
+  admin
+  author
+  reviewer
+  approver
+  viewer
+}
+
+enum Network {
+  youtube
+  instagram
+  facebook
+  linkedin
+  tiktok
+  threads
+}
+
+enum ContentFormat {
+  post
+  carousel
+  reel
+  story
+  short
+  video
+  document
+}
+
+enum ContentStatus {
+  idea
+  draft
+  in_review
+  approved
+  scheduled
+  published
+  error
+}
+
+enum AccountStatus {
+  active
+  needs_reauth
+  revoked
+}
+
+enum PublicationState {
+  queued
+  uploading
+  processing
+  scheduled_remote
+  published
+  failed
+  cancelled
+}
+
+enum MediaSource {
+  web
+  telegram
+  inbox
+  derived
+}
+
+enum ApprovalStage {
+  review
+  approve
+}
+
+enum ApprovalDecision {
+  approved
+  changes_requested
+}
+
+model User {
+  id          String       @id @default(uuid()) @db.Uuid
+  email       String       @unique
+  name        String?
+  image       String?
+  createdAt   DateTime     @default(now())
+  lastLoginAt DateTime?
+  memberships Membership[]
+}
+
+model Workspace {
+  id          String              @id @default(uuid()) @db.Uuid
+  name        String
+  slug        String              @unique
+  timezone    String              @default("America/Sao_Paulo")
+  locale      String              @default("pt-BR")
+  /// Teto mensal de gasto com IA (US$). null = sem teto.
+  aiMonthlyBudgetUsd Decimal?     @db.Decimal(10, 2)
+  createdAt   DateTime            @default(now())
+  memberships Membership[]
+  brand       BrandProfile?
+  accounts    SocialAccount[]
+  media       MediaAsset[]
+  folders     MediaFolder[]
+  contents    ContentItem[]
+  mentions    AuthorizedMention[]
+  auditLogs   AuditLog[]
+  aiGenerations AiGeneration[]
+  telegramChats TelegramChat[]
+}
+
+model Membership {
+  userId      String    @db.Uuid
+  workspaceId String    @db.Uuid
+  role        Role
+  createdAt   DateTime  @default(now())
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@id([userId, workspaceId])
+  @@index([workspaceId])
+}
+
+model BrandProfile {
+  workspaceId    String    @id @db.Uuid
+  displayName    String
+  segment        String    @default("")
+  voice          String    @default("")
+  audience       String    @default("")
+  pillars        String[]
+  forbiddenWords String[]
+  /// Temas, hashtags por tema, CTA, disclaimers (estrutura do brand.yaml).
+  extra          Json      @default("{}")
+  updatedAt      DateTime  @updatedAt
+  workspace      Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+/// Única fonte de @ autorizados (LGPD: consentimento registrado).
+model AuthorizedMention {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @db.Uuid
+  name        String
+  handles     Json      @default("{}") // { instagram: "@x", linkedin: "urn:..." }
+  keywords    String[]
+  consent     Boolean   @default(false)
+  consentAt   DateTime?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId])
+}
+
+/// Mapeia o chat do Telegram para o workspace que recebe o conteúdo enviado.
+model TelegramChat {
+  chatId      BigInt    @id
+  workspaceId String    @db.Uuid
+  label       String    @default("")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+/// Projeto de API (ex.: projeto Google Cloud). A cota do YouTube é por projeto, não por canal.
+model ApiProject {
+  id         String          @id @default(uuid()) @db.Uuid
+  network    Network
+  label      String
+  clientId   String          @default("")
+  dailyQuota Int             @default(10000)
+  accounts   SocialAccount[]
+  ledger     QuotaLedger[]
+
+  @@unique([network, label])
+}
+
+model QuotaLedger {
+  apiProjectId String     @db.Uuid
+  /// Dia da cota (AAAA-MM-DD no fuso do Pacífico para o Google).
+  day          String
+  bucket       String
+  unitsUsed    Int        @default(0)
+  updatedAt    DateTime   @updatedAt
+  project      ApiProject @relation(fields: [apiProjectId], references: [id], onDelete: Cascade)
+
+  @@id([apiProjectId, day, bucket])
+}
+
+model SocialAccount {
+  id           String           @id @default(uuid()) @db.Uuid
+  workspaceId  String           @db.Uuid
+  network      Network
+  externalId   String
+  handle       String
+  displayName  String           @default("")
+  status       AccountStatus    @default(active)
+  apiProjectId String?          @db.Uuid
+  meta         Json             @default("{}")
+  lastErrorAt  DateTime?
+  lastError    String?
+  connectedAt  DateTime         @default(now())
+  workspace    Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  apiProject   ApiProject?      @relation(fields: [apiProjectId], references: [id])
+  credential   OAuthCredential?
+  variants     ContentVariant[]
+
+  @@unique([workspaceId, network, externalId])
+  @@index([workspaceId])
+}
+
+/// Tokens cifrados com AES-256-GCM (@hub/crypto). AAD = id da conta. A chave fica FORA do banco.
+model OAuthCredential {
+  socialAccountId String        @id @db.Uuid
+  accessTokenEnc  String
+  refreshTokenEnc String?
+  keyVersion      Int
+  expiresAt       DateTime?
+  scopes          String[]
+  updatedAt       DateTime      @updatedAt
+  account         SocialAccount @relation(fields: [socialAccountId], references: [id], onDelete: Cascade)
+}
+
+model MediaFolder {
+  id          String       @id @default(uuid()) @db.Uuid
+  workspaceId String       @db.Uuid
+  name        String
+  parentId    String?      @db.Uuid
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  parent      MediaFolder? @relation("FolderTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children    MediaFolder[] @relation("FolderTree")
+  assets      MediaAsset[]
+
+  @@index([workspaceId])
+}
+
+model MediaAsset {
+  id          String         @id @default(uuid()) @db.Uuid
+  workspaceId String         @db.Uuid
+  folderId    String?        @db.Uuid
+  storageKey  String
+  filename    String
+  mime        String
+  bytes       BigInt
+  width       Int?
+  height      Int?
+  durationS   Float?
+  sha256      String
+  /// Resultado da análise (transcrição, cenas, OCR...) vindo do serviço de mídia.
+  analysis    Json?
+  tags        String[]
+  source      MediaSource    @default(web)
+  createdAt   DateTime       @default(now())
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  folder      MediaFolder?   @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  usages      ContentMedia[]
+
+  @@unique([workspaceId, sha256])
+  @@index([workspaceId, createdAt])
+}
+
+model ContentItem {
+  id          String           @id @default(uuid()) @db.Uuid
+  workspaceId String           @db.Uuid
+  title       String
+  baseText    String           @default("")
+  briefing    String           @default("")
+  status      ContentStatus    @default(draft)
+  plannedAt   DateTime?
+  authorId    String?          @db.Uuid
+  /// Origem externa (ex.: "telegram:<post_id>") — garante ingestão idempotente.
+  sourceRef   String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  variants    ContentVariant[]
+  media       ContentMedia[]
+  approvals   ApprovalStep[]
+
+  @@unique([workspaceId, sourceRef])
+  @@index([workspaceId, status])
+  @@index([workspaceId, plannedAt])
+}
+
+model ContentMedia {
+  contentId String      @db.Uuid
+  assetId   String      @db.Uuid
+  position  Int
+  content   ContentItem @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  asset     MediaAsset  @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@id([contentId, assetId])
+}
+
+model ContentVariant {
+  id              String         @id @default(uuid()) @db.Uuid
+  contentId       String         @db.Uuid
+  network         Network
+  socialAccountId String?        @db.Uuid
+  format          ContentFormat
+  title           String         @default("")
+  caption         String         @default("")
+  /// Campos específicos da rede (validados por Zod no provider).
+  networkFields   Json           @default("{}")
+  /// Alternativas geradas pela IA (ex.: 3 legendas, 5 títulos).
+  alternatives    Json           @default("[]")
+  scheduledAt     DateTime?
+  updatedAt       DateTime       @updatedAt
+  content         ContentItem    @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  account         SocialAccount? @relation(fields: [socialAccountId], references: [id], onDelete: SetNull)
+  publication     Publication?
+
+  @@unique([contentId, network])
+}
+
+model Publication {
+  id             String           @id @default(uuid()) @db.Uuid
+  variantId      String           @unique @db.Uuid
+  revision       Int              @default(1)
+  idempotencyKey String           @unique
+  state          PublicationState @default(queued)
+  runAt          DateTime
+  externalId     String?
+  url            String?
+  resumeUri      String?
+  uploadedBytes  BigInt           @default(0)
+  containerId    String?
+  dryRun         Boolean          @default(true)
+  lastError      String?
+  publishedAt    DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  variant        ContentVariant   @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  attempts       PublishAttempt[]
+
+  @@index([state, runAt])
+}
+
+model PublishAttempt {
+  id            String      @id @default(uuid()) @db.Uuid
+  publicationId String      @db.Uuid
+  attempt       Int
+  startedAt     DateTime    @default(now())
+  durationMs    Int?
+  ok            Boolean
+  errorKind     String?
+  error         String?
+  publication   Publication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+
+  @@index([publicationId])
+  @@index([startedAt])
+}
+
+model ApprovalStep {
+  id        String           @id @default(uuid()) @db.Uuid
+  contentId String           @db.Uuid
+  stage     ApprovalStage
+  userId    String?          @db.Uuid
+  decision  ApprovalDecision
+  note      String           @default("")
+  /// Canal da decisão: web | telegram
+  channel   String           @default("web")
+  at        DateTime         @default(now())
+  content   ContentItem      @relation(fields: [contentId], references: [id], onDelete: Cascade)
+
+  @@index([contentId])
+}
+
+model AiGeneration {
+  id            String    @id @default(uuid()) @db.Uuid
+  workspaceId   String    @db.Uuid
+  contentId     String?   @db.Uuid
+  promptId      String
+  promptVersion Int
+  model         String
+  inputTokens   Int       @default(0)
+  outputTokens  Int       @default(0)
+  costUsd       Decimal   @default(0) @db.Decimal(10, 5)
+  output        Json
+  createdAt     DateTime  @default(now())
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+}
+
+/// Auditoria: quem fez o quê e quando. Retenção configurável (LGPD).
+model AuditLog {
+  id          String     @id @default(uuid()) @db.Uuid
+  workspaceId String?    @db.Uuid
+  userId      String?    @db.Uuid
+  actor       String     // "user:<id>" | "service:media" | "worker"
+  action      String
+  entity      String
+  entityId    String?
+  diff        Json?
+  ip          String?
+  at          DateTime   @default(now())
+  workspace   Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, at])
+  @@index([at])
+}

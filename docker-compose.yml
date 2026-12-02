@@ -1,55 +1,115 @@
-# Sobe o AutoPost em 3 serviços que compartilham as pastas e o banco SQLite.
+# Social Hub — ambiente completo.
+#   cp .env.example .env   # preencha
 #   docker compose up -d --build
-# Painel: http://localhost:8000 (só acessível do próprio PC)
-x-base: &base
-  build: .
-  env_file: .env
-  environment:
-    AUTOPOST_BASE_DIR: /app
-    WATCHER_POLLING: "true"          # Docker Desktop/Windows não repassa eventos de arquivo
-  volumes:
-    - ./config:/app/config:ro
-    - ./inbox:/app/inbox
-    - ./processing:/app/processing
-    - ./output:/app/output
-    - ./published:/app/published
-    - ./music:/app/music
-    - ./logs:/app/logs
-    - ./data:/app/data
-    - whisper-models:/root/.cache/huggingface
-  restart: unless-stopped
+# Painel: http://localhost:3000 (porta exposta só no localhost; na VPS, use um proxy HTTPS na frente).
+#
+# Só a infraestrutura (para rodar web/worker com pnpm dev):
+#   docker compose up -d postgres redis s3
+
+x-node-env: &node-env
+  DATABASE_URL: postgresql://hub:${POSTGRES_PASSWORD:-hub}@postgres:5432/socialhub
+  REDIS_URL: redis://redis:6379
+  S3_ENDPOINT: http://s3:8333
 
 services:
-  watcher:
-    <<: *base
-    command: python -m src.main watch
-
-  bot:
-    <<: *base
-    command: python -m src.main bot
-    volumes:
-      - ./config:/app/config:ro
-      - ./inbox:/app/inbox
-      - ./processing:/app/processing
-      - ./output:/app/output
-      - ./published:/app/published
-      - ./logs:/app/logs
-      - ./data:/app/data
-      # arquivos baixados pelo Local Bot API Server (caminho absoluto devolvido pelo getFile)
-      - ./data/telegram-bot-api:/var/lib/telegram-bot-api:ro
-
-  panel:
-    <<: *base
-    command: python -m src.main review
+  postgres:
+    image: postgres:16-alpine
     environment:
-      AUTOPOST_BASE_DIR: /app
-      REVIEW_HOST: 0.0.0.0           # dentro do container; o mapeamento abaixo limita ao localhost do PC
-    ports:
-      - "127.0.0.1:8000:8000"
+      POSTGRES_USER: hub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hub}
+      POSTGRES_DB: socialhub
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hub -d socialhub"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
 
-  # Opcional: servidor local da Bot API para vídeos > 20 MB pelo Telegram.
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # S3 local (SeaweedFS). Em produção use Cloudflare R2: basta trocar S3_* no .env.
+  s3:
+    image: chrislusf/seaweedfs:4.56
+    command: ["server", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-dir=/data"]
+    ports: ["127.0.0.1:9000:8333"]
+    volumes:
+      - s3data:/data
+      - ./infra/seaweedfs:/etc/seaweedfs:ro
+    restart: unless-stopped
+
+  migrate:
+    build: { context: ., target: worker }
+    env_file: .env
+    environment: *node-env
+    working_dir: /repo/packages/db
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  web:
+    build: { context: ., target: web }
+    env_file: .env
+    environment: *node-env
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  worker:
+    build: { context: ., target: worker }
+    env_file: .env
+    environment: *node-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Serviço de mídia (AutoPost em Python): bot do Telegram e pasta inbox.
+  media-bot:
+    build: ./services/media
+    env_file: .env
+    environment: &media-env
+      AUTOPOST_BASE_DIR: /app
+      HUB_URL: http://web:3000
+    command: ["python", "-m", "src.main", "bot"]
+    volumes: &media-volumes
+      - ./services/media/config:/app/config:ro
+      - ./services/media/inbox:/app/inbox
+      - ./services/media/processing:/app/processing
+      - ./services/media/output:/app/output
+      - ./services/media/published:/app/published
+      - ./services/media/music:/app/music
+      - ./services/media/logs:/app/logs
+      - ./services/media/data:/app/data
+      - whisper-models:/root/.cache/huggingface
+    depends_on: [web]
+    restart: unless-stopped
+
+  media-watcher:
+    build: ./services/media
+    env_file: .env
+    environment:
+      <<: *media-env
+      WATCHER_POLLING: "true"
+    command: ["python", "-m", "src.main", "watch"]
+    volumes: *media-volumes
+    depends_on: [web]
+    restart: unless-stopped
+
+  # Opcional: Local Bot API Server do Telegram (vídeos > 20 MB).
   #   docker compose --profile telegram-local up -d
-  # e no .env: TELEGRAM_API_BASE=http://telegram-bot-api:8081 (veja README)
   telegram-bot-api:
     profiles: ["telegram-local"]
     image: aiogram/telegram-bot-api:latest
@@ -58,8 +118,11 @@ services:
       TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
       TELEGRAM_LOCAL: "1"
     volumes:
-      - ./data/telegram-bot-api:/var/lib/telegram-bot-api
+      - ./services/media/data/telegram-bot-api:/var/lib/telegram-bot-api
     restart: unless-stopped
 
 volumes:
+  pgdata:
+  redisdata:
+  s3data:
   whisper-models:

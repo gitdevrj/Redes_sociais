@@ -1,0 +1,14 @@
+**/node_modules
+**/.next
+**/.env
+**/.env.*
+!**/.env.example
+.git
+test-results
+playwright-report
+services/media/inbox
+services/media/processing
+services/media/output
+services/media/published
+services/media/data
+services/media/logs

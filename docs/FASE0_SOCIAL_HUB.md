@@ -1,6 +1,6 @@
 # Social Hub — Fase 0: Descoberta e Plano
 
-**Data:** 02/12/2026 · **Status:** aguardando aprovação · **Nenhum código foi escrito nesta fase.**
+**Data:** 02/12/2026 · **Status:** aprovado ("vamos fazer o que tem que ser feito") · Fase 1 implementada.
 
 Este documento cobre o que o prompt da Fase 0 pede: pesquisa das APIs, arquitetura, modelo de dados, estrutura de pastas, interface `SocialProvider`, riscos e as perguntas que dependem de você.
 
@@ -385,3 +385,23 @@ interface PublishContext extends ProviderContext {
 - LinkedIn: [Posts API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api) · [Community Management App Review](https://learn.microsoft.com/en-us/linkedin/marketing/community-management-app-review) · [Community Management overview](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/community-management-overview)
 - TikTok: [Content Posting API — Get started](https://developers.tiktok.com/docs/en/content-posting-api-get-started) · [Direct Post reference](https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post) · [Content Sharing Guidelines](https://developers.tiktok.com/docs/en/content-sharing-guidelines)
 - X: [Pricing](https://docs.x.com/x-api/getting-started/pricing) · [Post cap / billing](https://docs.x.com/x-api/fundamentals/post-cap)
+
+---
+
+## 9. Decisões adotadas (02/12/2026)
+
+Você pediu para seguir. As perguntas em aberto ficaram com os padrões recomendados abaixo, e todos podem ser mudados depois:
+
+| # | Decisão |
+|---|---|
+| Q1 | Python continua como `services/media` (Telegram, Whisper, FFmpeg). O resto é em TypeScript. |
+| Q2 | O Telegram **envia e aprova**. O chat vai para o workspace pessoal (mapeamento `TelegramChat`; o seed usa `TELEGRAM_ALLOWED_USER_IDS`). |
+| Q3 | Dois workspaces no seed: `roberto-junior` (marca importada do `brand.yaml`) e `empresa` (nome definido por `SEED_COMPANY_NAME`). |
+| Q4 | Docker Compose pronto para VPS. O domínio fica para quando as redes reais entrarem (Fase 2). |
+| Q5 | R2 em produção e SeaweedFS no ambiente local. Teto de IA configurável por workspace (`aiMonthlyBudgetUsd`). |
+| Q6 | Login com Google + lista de e-mails autorizados. Login sem senha só no desenvolvimento. |
+| Q7 | Sem RLS por enquanto: o isolamento é feito por `resolveWorkspace`. Verificações da Meta e do Google só se houver clientes. |
+| Q8 | LinkedIn: perfil pessoal primeiro, página depois. |
+| Q9 | X fica fora. Threads entra na Fase 6. |
+| Q10 | Tudo com `MockProvider` e `DRY_RUN=true` até haver contas de teste reais. |
+| Q11 | Começamos limpos. Só a configuração (`brand.yaml` e `mentions.yaml`) foi migrada pelo seed. |
